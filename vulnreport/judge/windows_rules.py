@@ -1098,16 +1098,23 @@ def w42(R, code):
         bad.append("감사/보안 로그 관리 권한에 Everyone 또는 Users 그룹 존재")
     if ms and any(v < 10240 * 1024 for v in ms):
         bad.append(f"로그 최대 크기가 10,240KB 미만({min(ms) // 1024}KB)")
-    if ret and any(r == 0xFFFFFFFF for r in ret):
-        bad.append("이벤트 덮어쓰기를 하지 않도록 설정(Retention=덮어쓰지 않음)")
+    # 가이드: 최대 로그 크기 10,240KB 이상 + '90일 이후 이벤트 덮어씀'(Retention = 7,776,000초). 필요 시 덮어쓰기(0)나 90일 미만은 취약
+    if ret and any(0 < r < 7776000 for r in ret):
+        bad.append("이벤트 보관 기간이 90일 미만으로 설정됨(Retention)")
+    if ret and any(r == 0 for r in ret):
+        bad.append("90일 이후 덮어쓰기로 설정되지 않음(Retention=0, 필요 시 덮어쓰기)")
     if bad:
         return V(code, BAD, "이벤트 로그 관리 미흡: " + "; ".join(bad), b.block_id)
     if not ms and not rg:
         return interview(code, "이벤트 로그 접근 제한/최대 크기 설정을 증거에서 확인하지 못함", b.block_id)
+    if ms and not ret:
+        return interview(code, f"이벤트 로그 최대 크기 {min(ms) // 1024}KB(10,240KB 이상)이나 90일 이후 덮어쓰기(Retention) 설정을 증거에서 확인하지 못함", b.block_id)
+    if ret and any(r == 0xFFFFFFFF for r in ret):
+        return interview(code, "이벤트를 덮어쓰지 않도록 설정됨(Retention=덮어쓰지 않음): 가이드의 '90일 이후 덮어씀'과 달라 확인 필요", b.block_id)
     missing = [n for n, v in (("Guest 접근 제한", rg), ("최대 크기", ms)) if not v]
     note = f" (증거에 없어 확인하지 못한 항목: {', '.join(missing)})" if missing else ""
     return V(code, GOOD, (f"이벤트 로그 최대 크기 {min(ms) // 1024}KB 이상" if ms else "이벤트 로그 접근 제한 설정")
-             + (", 접근 제한 설정" if rg and ms else "") + (", 덮어쓰기 허용" if ret and all(r == 0 for r in ret) else "") + note, b.block_id)
+             + (", 접근 제한 설정" if rg and ms else "") + (f", 90일 이상 보관 후 덮어쓰기(Retention {min(ret) // 86400}일)" if ret else "") + note, b.block_id)
 
 
 @rule("W-44")

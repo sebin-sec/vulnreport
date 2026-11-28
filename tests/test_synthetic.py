@@ -256,6 +256,24 @@ _, W2 = parse_any(P["win_text.log"])
 jw2 = judge_win(W2)
 check(jw2["W-02"].result == "양호" and jw2["W-04"].result == "취약", "Windows 텍스트: 계정 상태/잠금 임계값 판정")
 
+_W42 = """W-02. Guest 계정 비활성화
+Account active               No
+
+W-04. 계정 잠금 임계값 설정
+Lockout threshold:                                    5
+
+W-42. 이벤트 로그 관리 설정
+[Application log Size]
+    MaxSize    REG_DWORD    0x1400000
+[Application log Retention]
+    Retention    REG_DWORD    {ret}
+"""
+for _ret, _exp in (("0x0", "취약"), ("0x76a700", "양호"), ("0x1e0", "취약")):      # 0=필요 시 덮어쓰기, 0x76a700=7,776,000초(90일), 0x1e0=480초
+    _fp = os.path.join(tmp, f"win_log_{_ret}.log")
+    open(_fp, "w", encoding="utf-8").write(_W42.format(ret=_ret))
+    _got = judge_win(parse_any(_fp)[1])["W-42"].result
+    check(_got == _exp, f"W-42: 로그 크기 20480KB, Retention {_ret} -> {_exp} (실제 {_got})")
+
 _, D = parse_any(P["mysql_dbhost1.txt"])
 jd = judge_db(D)
 check(D.dbms == "mysql" and D.hostname == "dbhost1", "MySQL 결과: DBMS 종류와 호스트명")
