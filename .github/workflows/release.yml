@@ -1,0 +1,52 @@
+name: release
+# 'v0.1.0' 같은 태그를 push 하면 휠/소스 배포본과 Windows 실행 파일을 만들어 GitHub Release 에 붙인다.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install build -e .
+      - run: python tests/test_synthetic.py
+      - run: python -m build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/*
+
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install . pyinstaller
+      - run: pyinstaller --onefile --name vulnreport --collect-data vulnreport --collect-submodules vulnreport packaging/entry.py
+      - run: ./dist/vulnreport.exe --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: dist/vulnreport.exe
+
+  publish:
+    needs: [package, windows-exe]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true

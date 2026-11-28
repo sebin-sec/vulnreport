@@ -1,0 +1,57 @@
+{
+  "_설명": "자산 유형 정의. 배열 순서가 분류 우선순위. keywords는 자산의 OS/소분류/대분류/구분 값에 대한 정규식, sheet_hints는 자산목록 시트명에 대한 정규식, template_hints는 보고서 양식(파일명/시트명/자산시트 값)에 대한 정규식. 같은 시트 힌트에 여러 유형이 걸리면 keywords가 맞는 유형, 없으면 fallback=true 유형을 쓴다. 여기 없는 자산은 원본의 구분/분류 값으로 새 유형이 자동 생성된다. 사용자 추가분은 config/asset_types.json에 같은 형식으로 쓰면 이 파일을 덮어쓰거나 앞에 추가된다.",
+  "types": [
+    {
+      "key": "db",
+      "label": "DB",
+      "keywords": "\\bdatabase\\b|dbms|oracle\\s*\\d|mysql|mariadb|postgre|mssql|ms-?sql|tibero|cubrid|mongo|altibase|티베로|오라클",
+      "sheet_hints": "dbms|database|데이터베이스|^db$",
+      "template_hints": "\\bdb\\b|dbms|데이터베이스|database"
+    },
+    {
+      "key": "virtualization",
+      "label": "가상화",
+      "keywords": "vmware|vcenter|esxi?\\b|hypervisor|하이퍼바이저|가상화|nutanix|ahv",
+      "template_hints": "가상화|vcenter|esxi"
+    },
+    {
+      "key": "security",
+      "label": "보안장비",
+      "keywords": "방화벽|firewall|\\bwaf\\b|\\bips\\b|\\bids\\b|\\butm\\b|\\bddos\\b|보안장비|침입|ngf|vpn|\\bnac\\b",
+      "sheet_hints": "보안",
+      "fallback": true,
+      "template_hints": "보안장비|방화벽"
+    },
+    {
+      "key": "network",
+      "label": "네트워크",
+      "keywords": "스위치|switch|라우터|router|네트워크|백본|\\bl[234]\\b|\\btor\\b",
+      "sheet_hints": "네트워크",
+      "template_hints": "네트워크|network"
+    },
+    {
+      "key": "windows_server",
+      "label": "서버(Windows)",
+      "keywords": "windows",
+      "template_hints": "windows|윈도우"
+    },
+    {
+      "key": "unix_server",
+      "label": "서버(Unix/Linux)",
+      "keywords": "linux|rhel|red\\s*hat|centos|ubuntu|rocky|suse|debian|unix|aix|hp-?ux|solaris",
+      "template_hints": "unix|linux|유닉스|리눅스"
+    },
+    {
+      "key": "web_was",
+      "label": "WEB/WAS",
+      "keywords": "apache|nginx|tomcat|jeus|webtob|\\biis\\b|\\bwas\\b",
+      "template_hints": "\\bweb\\b|\\bwas\\b|웹서버"
+    },
+    {
+      "key": "pc",
+      "label": "PC",
+      "keywords": "\\bpc\\b|desktop|노트북|mac\\s*os|macos",
+      "template_hints": "\\bpc\\b|desktop"
+    }
+  ]
+}

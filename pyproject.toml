@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vulnreport"
+dynamic = ["version"]
+description = "취약점 진단 결과 파일을 읽어 KISA 항목을 판정하고 엑셀 결과보고서 양식에 서식 그대로 채워 주는 로컬 도구"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = ["openpyxl>=3.1", "lxml>=5.0"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+]
+
+[project.scripts]
+vulnreport = "vulnreport.__main__:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "vulnreport.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["vulnreport*"]
+
+[tool.setuptools.package-data]
+vulnreport = ["asset_types.json"]

@@ -1,0 +1,24 @@
+# 실행 산출물과 입력 자료(양식, 자산목록, 결과 파일)는 저장소에 올리지 않는다
+/report/
+/sample/
+/output/
+/config/local/
+
+__pycache__/
+*.pyc
+.venv/
+*.log
+~$*
+
+*.pdf
+*.hwp
+*.hwpx
+*.xlsx
+*.xml
+*result*.txt
+!tests/**
+
+dist/
+build/
+*.egg-info/
+*.spec
