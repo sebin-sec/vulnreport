@@ -2,7 +2,7 @@
 
     python -m vulnreport ui [--port 8765]
 
-두 가지 방식: (1) 폴더 경로만 적으면 결과 파일을 폴더째 읽어 유형(Linux/Windows/DBMS)별로 자동 분류하고, 양식 폴더에서 같은 유형의 양식을 찾아
+두 가지 방식: (1) 폴더 경로만 적으면 결과 파일을 폴더째 읽어 유형(서버/DBMS/웹 서비스/PC/가상화/네트워크)별로 자동 분류하고, 양식 폴더에서 같은 유형의 양식을 찾아
 보고서를 한꺼번에 만든다. (2) 양식/자산목록/결과 파일을 하나씩 올려 보고서 하나를 만든다. 업로드·생성 파일은 임시 폴더에 두고 서버 종료 시 정리한다.
 """
 import html
@@ -24,6 +24,7 @@ from urllib.parse import quote, unquote, urlparse
 from .classify import infer_template_type, label_of, load_types
 from .parsers.linux_kisa import UnsupportedFormat
 from .report_fill import build_report
+from .excel_io import ExcelIOError
 
 MAX_BODY = 512 * 1024 * 1024
 _WORK = tempfile.mkdtemp(prefix="vulnreport_")
@@ -51,13 +52,13 @@ a.dl{display:inline-block;background:var(--ok);color:#fff;border-radius:7px;padd
 .pill{display:inline-block;padding:1px 9px;border-radius:99px;border:1px solid var(--line);margin:2px 3px 2px 0;font-size:12.5px}
 </style></head><body><main>
 <h1>취약점 진단 결과보고서 자동화</h1>
-<p class="sub">진단 결과 파일(Linux/Windows/DBMS)을 올리거나 폴더 경로를 적으면 판정(양호/취약/N·A/인터뷰)과 현황을 양식 서식 그대로 채워 줍니다. 모든 처리는 이 PC 안에서만 이루어집니다.</p>
+<p class="sub">진단 결과 파일(서버, DBMS, 웹 서비스, PC, 가상화, 네트워크 장비 설정)을 올리거나 폴더 경로를 적으면 판정(양호/취약/N·A/인터뷰)과 현황을 양식 서식 그대로 채워 줍니다. 모든 처리는 이 PC 안에서만 이루어집니다.</p>
 <form id="ff">
 <div class="card"><h2>폴더로 한 번에 만들기</h2>
 <label class="f">진단 결과 폴더 경로</label><input type="text" name="results_dir" placeholder="예: C:/진단결과/2026" style="width:100%" required>
-<div class="hint">하위 폴더까지 모두 읽습니다. 파일마다 Linux/Windows/DBMS(MySQL·PostgreSQL·Oracle·MSSQL 등)를 자동으로 구분하고, 읽을 수 없는 파일(명령 덤프, 인벤토리 등)은 사유와 함께 제외합니다. 호스트명·IP 는 파일 안에서 찾습니다.</div>
+<div class="hint">하위 폴더까지 모두 읽습니다. 파일마다 Linux/Unix·Windows·DBMS·웹 서비스·PC·가상화·네트워크 장비를 자동으로 구분하고, 읽을 수 없는 파일(명령 덤프, 인벤토리 등)은 사유와 함께 제외합니다. 호스트명·IP 는 파일 안에서 찾습니다.</div>
 <label class="f">보고서 양식 폴더(또는 양식 파일) 경로</label><input type="text" name="template_dir" placeholder="예: C:/platform/report" style="width:100%" required>
-<div class="hint">폴더 안의 .xlsx 양식을 유형(서버 Unix/Windows, DBMS 등)별로 자동 판별해, 결과가 있는 유형의 양식마다 보고서를 하나씩 만듭니다. 같은 유형 양식이 여러 개(통합시트/장비별시트)면 모두 만듭니다.</div>
+<div class="hint">폴더 안의 .xlsx 양식을 유형(서버 Unix/Windows, DBMS, 웹 서비스, PC, 가상화, 네트워크 등)별로 자동 판별해, 결과가 있는 유형의 양식마다 보고서를 하나씩 만듭니다. 같은 유형 양식이 여러 개(통합시트/장비별시트)면 모두 만듭니다.</div>
 <label class="f">자산목록 파일 경로 <span class="hint">— 선택</span></label><input type="text" name="assets_path" placeholder="예: C:/자산/자산목록.xlsx (비우면 결과 파일에서 추출)" style="width:100%">
 <label class="f">저장 폴더 <span class="hint">— 선택</span></label><input type="text" name="out_dir" placeholder="비우면 이 프로그램 폴더의 output/웹결과_날짜시간 에 저장" style="width:100%">
 <div style="margin-top:12px"><button id="gof" type="submit">폴더로 보고서 생성</button></div></div>
@@ -185,7 +186,7 @@ def generate(parts) -> dict:
     for u in r.get("unsupported_files") or []:
         warnings.insert(0, f"읽을 수 없어 제외한 결과 파일 {u['file']}: {u['reason']}")
     if r.get("wrong_platform_files"):
-        warnings.insert(0, "양식 유형(Linux/Windows)과 다른 결과 파일은 건너뛰었습니다: " + ", ".join(r["wrong_platform_files"]))
+        warnings.insert(0, "양식 유형과 다른 결과 파일은 건너뛰었습니다: " + ", ".join(r["wrong_platform_files"]))
     if r.get("assets_from_results"):
         warnings.insert(0, "자산목록 없이 결과 파일에서 자산 정보(호스트명/IP/OS)를 추출해 채웠습니다. 찾지 못한 항목(IP, OS 등)은 비어 있습니다.")
     if r.get("matched_by_order"):
@@ -201,8 +202,8 @@ def generate(parts) -> dict:
             "ambiguous": r["ambiguous"], "ip_mismatch": r["ip_mismatch"]}
 
 
-_TYPE_OF_PLATFORM = {"linux": "unix_server", "windows": "windows_server", "db": "db"}
-_RESULT_EXT = (".txt", ".log", ".xml")
+_TYPE_OF_PLATFORM = {"linux": "unix_server", "windows": "windows_server", "db": "db", "pc": "pc", "web": "web_was", "hv": "virtualization", "net": "network"}
+_RESULT_EXT = (".txt", ".log", ".xml", ".cfg", ".conf")     # 네트워크 장비 설정은 .cfg/.conf 로 받기도 한다
 
 
 def scan_results(root: str):
@@ -235,6 +236,7 @@ def scan_results(root: str):
 def scan_templates(root: str):
     """양식 폴더(또는 파일)의 .xlsx 를 보고서 유형별로 나눈다. -> ({유형: [경로]}, [유형을 판별하지 못한 파일명])"""
     from .asset_fill import find_asset_sheet
+    from .excel_io import plain_inputs
     files = []
     if os.path.isfile(root):
         files = [root]
@@ -244,7 +246,8 @@ def scan_templates(root: str):
     by, skipped = {}, []
     for f in files:
         try:
-            info = find_asset_sheet(f)
+            with plain_inputs(f) as ((pf,), _x):         # DRM 파일은 Excel 로 연 사본으로 판별
+                info = find_asset_sheet(pf)
             t = infer_template_type(os.path.basename(f), info["all_sheets"], info["prefilled"])
         except Exception:
             t = None
@@ -289,7 +292,7 @@ def generate_folder(parts) -> dict:
                 rp["matched"] = _summarize(r["results"])
                 rp["warnings"] = _report_warnings(r)
                 made.append(out)
-            except (UnsupportedFormat, ValueError) as e:
+            except (UnsupportedFormat, ValueError, ExcelIOError) as e:
                 rp["error"] = str(e)
             except Exception as e:
                 traceback.print_exc()
@@ -379,7 +382,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parts = _parse_multipart(self.headers, body)
             self._json(generate_folder(parts) if path == "/generate_folder" else generate(parts))
-        except (UnsupportedFormat, ValueError) as e:
+        except (UnsupportedFormat, ValueError, ExcelIOError) as e:
             self._json({"ok": False, "error": str(e)})
         except zipfile.BadZipFile:
             self._json({"ok": False, "error": "엑셀(.xlsx) 파일이 아니거나 손상된 파일입니다. 양식과 자산목록 파일을 확인해 주세요."})

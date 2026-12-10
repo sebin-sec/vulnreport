@@ -163,8 +163,11 @@ class XlsxPatcher(SheetOpsMixin, InsertOpsMixin):
                             f.attrib.pop(k, None)
                 elif f.text:
                     f.text = self.shift_formula(f.text, dst_r - src_r)
+                if f.get("t") == "array" and f.get("ref"):   # 배열 수식 범위도 새 행으로(원래 행을 가리키면 엑셀이 손상으로 봄)
+                    f.set("ref", ":".join(f"{split_ref(x)[0]}{split_ref(x)[1] + dst_r - src_r}" for x in f.get("ref").split(":")))
                 if v is not None:
                     c.remove(v)   # 낡은 캐시값 제거
+                c.attrib.pop("t", None)   # 캐시값 없이 형식(t="e"/"str")만 남으면 엑셀이 파일을 손상으로 본다
             elif col in seq_cols and v is not None and c.get("t") in (None, "n"):
                 try:
                     v.text = str(int(float(v.text)) + (dst_r - src_r))

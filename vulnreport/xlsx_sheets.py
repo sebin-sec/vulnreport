@@ -146,7 +146,8 @@ class SheetOpsMixin:
         src_idx, new_idx = order.index(src), len(order)
         sid = max(int(x) for x in re.findall(r'<sheet [^>]*sheetId="(\d+)"', wb)) + 1
         rels = self._tget("xl/_rels/workbook.xml.rels")
-        rid = f"rId{max(int(x) for x in re.findall(r'Id=.rId(\d+)', rels)) + 1}"
+        last_rid = max(int(x) for x in re.findall(r'Id=.rId(\d+)', rels))     # f-string 안에 역슬래시를 두지 않는다(Python 3.10/3.11)
+        rid = f"rId{last_rid + 1}"
         wb = wb.replace("</sheets>", f'<sheet name={quoteattr(new_name)} sheetId="{sid}" r:id="{rid}"/></sheets>', 1)
         rels = rels.replace("</Relationships>", f'<Relationship Id="{rid}" Type="{WS_TYPE}" Target="worksheets/sheet{n}.xml"/></Relationships>')
         ct = self._tget("[Content_Types].xml").replace(

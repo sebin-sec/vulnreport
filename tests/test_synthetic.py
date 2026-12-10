@@ -11,6 +11,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+if hasattr(sys.stdout, "reconfigure"):          # Windows 콘솔(cp1252 등)에서도 한글 결과를 출력할 수 있게
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import openpyxl  # noqa: E402
 
@@ -351,6 +353,169 @@ res = web.generate_folder([("results_dir", None, mix.encode("utf-8")), ("templat
                            ("assets_path", None, b""), ("out_dir", None, out_dir.encode("utf-8"))])
 check(res["ok"] and len(res["reports"]) == 3 and not any(x["error"] for x in res["reports"]) and len(os.listdir(out_dir)) == 3,
       "폴더 모드: 결과 유형마다 같은 유형의 양식으로 보고서를 만들고 저장")
+
+# ---------------------------------------------------------------- 그 밖의 유형(네트워크 장비 설정, 웹 서비스, 가상화, PC, AIX)
+print("[네트워크/웹/가상화/PC/AIX]")
+
+
+def W(name, text):
+    p = os.path.join(tmp, name)
+    open(p, "w", encoding="utf-8").write(text)
+    return p
+
+
+def judged(path):
+    from vulnreport.report_fill import _judged
+    return _judged({}, path, {})
+
+
+NET_CISCO = W("demo-sw1_running-config.txt", """hostname demo-sw1
+!
+service timestamps log datetime msec
+no service password-encryption
+enable password plain123
+username admin privilege 15 password 0 admin
+!
+snmp-server community public RW
+ip http server
+!
+interface GigabitEthernet0/1
+ ip address 192.0.2.1 255.255.255.0
+!
+line vty 0 4
+ password plain123
+ login
+ transport input telnet
+!
+end
+""")
+pf, Rn = parse_any(NET_CISCO)
+vn = judged(NET_CISCO)
+check(pf == "net" and Rn.product == "cisco" and sysinfo(NET_CISCO)["hostname"] == "demo-sw1",
+      "네트워크 장비 설정 파일(Cisco)은 설정 자체를 결과로 읽고 장비 호스트명을 찾음")
+check(vn["N-03"].result == "취약" and vn["N-08"].result == "취약" and vn["N-18"].result == "취약" and vn["N-20"].result == "취약",
+      f"Cisco 판정: 평문 비밀번호, telnet, 기본 community(public), RW 권한은 취약 {[vn[c].result for c in ('N-03', 'N-08', 'N-18', 'N-20')]}")
+
+WEB_APACHE = W("demo-web_apache.txt", """Hostname: demo-web
+IP: 192.0.2.20
+
+[WEB-04] 웹 서비스 디렉터리 리스팅 방지 설정 (Apache)
+[/etc/httpd/conf/httpd.conf]
+<Directory "/var/www/html">
+    Options Indexes FollowSymLinks
+    Require all granted
+</Directory>
+
+[WEB-12] 웹 서비스 링크 사용 금지 (Apache)
+[/etc/httpd/conf/httpd.conf]
+<Directory "/var/www/html">
+    Options -FollowSymLinks
+</Directory>
+
+[WEB-16] 웹 서비스 헤더 정보 노출 제한 (Apache)
+[ServerTokens]
+ServerTokens Prod
+[ServerSignature]
+ServerSignature Off
+""")
+pf, Rw = parse_any(WEB_APACHE)
+vw = judged(WEB_APACHE)
+check(pf == "web" and Rw.product == "apache" and sysinfo(WEB_APACHE)["dbms_label"] == "Apache", "웹 서비스 결과: 항목 코드(WEB-xx)와 제목의 제품 이름으로 판별")
+check(vw["WEB-04"].result == "취약" and vw["WEB-16"].result == "양호",
+      "Apache: 설정 파일의 <Directory> 블록이 증거로 남아 Indexes 는 취약, '[ServerTokens]' 소제목 아래 값(Prod/Off)은 양호")
+
+HV_ESXI = W("demo-esxi_esxi_result.txt", """Hostname: demo-esxi
+[HV-01] 계정 로그오프/세션 관리
+# esxcli system settings advanced list -o /UserVars/ESXiShellInteractiveTimeOut
+   Int Value: 0
+[HV-19] 가상 머신의 불필요한 장치 제거
+# vim-cmd vmsvc/device.getdevices 1
+VM ID   : 1
+VM Name : vm01
+[VirtualCdrom]
+startConnected = true,
+connected = true,
+[VirtualFloppy] 장치 없음
+[HV-02] 불필요한 계정 제거
+# esxcli system account list
+root  Administrator
+""")
+pf, Rh = parse_any(HV_ESXI)
+check(pf == "hv" and Rh.product == "esxi" and judged(HV_ESXI)["HV-19"].result == "취약",
+      "가상화(ESXi): esxcli/vim-cmd 출력으로 제품 판별, 가상 머신에 연결된 CD-ROM 은 취약(HV-19)")
+
+PC_WIN = W("demo-pc_result.txt", """Hostname: DEMO-PC
+[PC-01] 비밀번호의 주기적 변경
+MaximumPasswordAge = 90
+[PC-02] 비밀번호 관리정책 설정
+PasswordComplexity = 1
+MinimumPasswordLength = 8
+[PC-03] 복구 콘솔에서 자동 로그온을 금지하도록 설정
+SecurityLevel = 0
+""")
+pf, Rp = parse_any(PC_WIN)
+check(pf == "pc" and len(judged(PC_WIN)) == 18, "PC 결과: 항목 코드(PC-xx)로 판별하고 18개 항목 판정")
+
+AIX = W("demo-aix.txt", """AIX demo-aix 2 7 00C1234567
+[U-01] root 계정 원격 접속 제한
+# lssrc -t telnet
+Service       Command       Description       Status
+[U-03] 계정 잠금 임계값 설정
+# cat /etc/security/user
+default:
+        loginretries = 0
+[U-04] 비밀번호 파일 보호
+# cat /etc/passwd
+root:!:0:0::/:/usr/bin/ksh
+""")
+pf, Ra = parse_any(AIX)
+va = judged(AIX)
+check(pf == "linux" and Ra.os_family == "aix" and Ra.os_version == "AIX 7.2" and va["U-03"].result == "취약",
+      f"AIX: uname 으로 OS 계열/버전을 알고 OS 전용 룰로 판정(loginretries 0 은 취약) {Ra.os_family} {Ra.os_version} {va['U-03'].result}")
+
+PG = W("demo-pg_postgresql.txt", """[D-18] 응용 프로그램 또는 DBA 계정의 Role이 Public으로 설정되지 않도록 조정
+postgres=# SELECT grantee, table_name, privilege_type FROM information_schema.role_table_grants WHERE grantee='PUBLIC';
+ grantor | grantee | table_schema | table_name | privilege_type
+---------+---------+--------------+------------+----------------
+ app     | PUBLIC  | public       | orders     | UPDATE
+(1 row)
+[D-02] 데이터베이스의 불필요 계정을 제거하거나, 잠금설정 후 사용
+ usename  | usesuper
+----------+----------
+ postgres | t
+(1 row)
+[D-25] 주기적 보안 패치 및 벤더 권고 사항 적용
+ PostgreSQL 16.4 on x86_64-pc-linux-gnu
+""")
+check(judged(PG)["D-18"].result == "취약", "psql 표 구분선(---+---)을 증거에 남겨 PUBLIC 에 부여된 권한을 읽음(D-18 취약)")
+
+MISLABEL = W("demo-mislabel.txt", "\n".join(
+    f"[{c}] {NAMES_2026[c]}\n# 출력\nvalue {i}" for i, c in enumerate(("U-01", "U-02", "U-03", "U-04", "U-05", "U-06"))) +
+    f"\n[U-07] {NAMES_2026['U-06']}\n# 출력\nvalue 7\n")
+pf, Rm = parse_any(MISLABEL)
+check("U-07" in Rm.by_code and "value 7" in Rm.by_code["U-07"].evidence_text,
+      "현행 번호를 쓰는 파일에서 한 항목만 제목을 잘못 적었으면 제목이 아니라 코드를 따름")
+
+# 같은 서버의 결과가 여러 개: 가장 최근 것만 넣고 나머지는 알림
+dup_dir = os.path.join(tmp, "dup")
+os.makedirs(dup_dir)
+old_p = os.path.join(dup_dir, "demo-linux_20260101.txt")
+new_p = os.path.join(dup_dir, "demo-linux_20260301.txt")
+shutil.copy(P["linux_bracket.txt"], old_p)
+shutil.copy(P["linux_bracket.txt"], new_p)
+r = build_report(os.path.join(tpl_dir, "tpl_unix.xlsx"), None, [new_p, old_p], os.path.join(tmp, "out_dup.xlsx"))
+d = r.get("duplicate_results") or []
+check(len(r["results"]["filled_assets"]) == 1 and len(d) == 1 and d[0]["used"] == os.path.basename(new_p) and d[0]["skipped"] == [os.path.basename(old_p)]
+      and any("넣지 않았습니다" in w for w in r["results"]["warnings"]),
+      "같은 서버 결과 2개: 파일 이름 날짜가 최신인 것만 넣고, 넣지 않은 파일은 경고로 알림")
+
+# 문서보안(DRM) 파일: zip 이 아닌 xlsx 만 Excel 을 거친다(여기서는 판별만 확인, Excel 은 실행하지 않음)
+from vulnreport.excel_io import is_plain_xlsx, needs_excel  # noqa: E402
+
+drm = W("drm_protected.xlsx", "암호화된 문서(가짜)")
+csvp = W("assets.csv", "호스트명,IP\ndemo,192.0.2.1\n")
+check(needs_excel(drm) and not needs_excel(os.path.join(tpl_dir, "tpl_unix.xlsx")) and not needs_excel(csvp) and is_plain_xlsx(os.path.join(tpl_dir, "tpl_unix.xlsx")),
+      "DRM 판별: zip 이 아닌 xlsx 만 Excel 로 열 대상, 일반 xlsx/csv 는 그대로 처리")
 
 print("\n결과:", "모두 통과" if not FAILS else f"{len(FAILS)}건 실패")
 sys.exit(1 if FAILS else 0)

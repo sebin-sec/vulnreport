@@ -16,8 +16,10 @@ SYNONYMS = {  # 리스트 앞쪽일수록 우선순위 높음
     "hostname": ["hostname", "host명", "호스트명", "호스트", "서버명", "자산명", "host"],
     "ip": ["ip", "ip주소", "ipaddress", "아이피"],
     "purpose": ["업무명", "대상명", "장비명", "시스템명", "서비스명", "용도", "업무", "업무내용"],
-    "os": ["os", "osversion", "os버전", "운영체제", "버전", "version"],
+    "os": ["os", "osversion", "os버전", "os정보", "운영체제", "운영체제정보", "버전", "version"],
     "platform": ["platform", "플랫폼", "dbms", "dbms종류", "db종류", "데이터베이스종류"],
+    "vendor": ["제조사", "벤더", "vendor", "제조업체"],
+    "model": ["모델명", "모델", "model"],
     "location": ["위치", "설치위치", "장비설치위치", "장소", "센터", "설치장소"],
     "dept": ["업무팀", "관리부서", "부서", "팀", "담당부서"],
     "owner": ["담당자", "담당자명", "취급자또는관리자성명", "관리자", "운영담당자"],
@@ -132,6 +134,8 @@ def read_asset_list(path: str, asset_type: str | None = None, sheets: list | Non
             if asset_type and not matches_spec(a, asset_type):
                 continue
             key = (str(a.get("hostname") or "").lower(), a.get("ip"))
+            if a["_type"] in ("web_was", "db"):      # 한 서버의 여러 웹 제품/DBMS 는 각각 자산
+                key += (re.sub(r"[^0-9a-z]", "", str(a.get("platform") or "").lower()),)
             if key in seen:      # 시트 간 중복((Hostname, IP) 동일)은 처음 것만 사용
                 continue
             seen.add(key)
@@ -146,7 +150,31 @@ def read_asset_list(path: str, asset_type: str | None = None, sheets: list | Non
 ASSET_SHEET_HINTS = ["진단대상", "점검대상", "자산목록", "자산"]
 
 
+def _real_max_row(ws) -> int:
+    """값이나 서식이 있는 마지막 행. ws.max_row 는 iter_rows 로 빈 행을 훑기만 해도 늘어나므로 쓰지 않는다."""
+    return max((r for (r, _c), cell in ws._cells.items() if cell.value is not None or cell.has_style), default=0)
+
+
+def _table_last_row(ws, first: int, real_max: int, cols: dict) -> int:
+    """자산 표의 마지막 행. 첫 데이터 행 뒤의 행은 값이 있거나 자산 칸의 서식이 첫 데이터 행과 같으면 표에 속한다.
+    그 뒤의 다른 서식 빈 행(여백·꼬리 행)은 표가 아니므로, 자산이 많으면 표 행을 복제하고 꼬리 행은 아래로 민다."""
+    key_cols = [cols[f] for f in ("hostname", "ip") if f in cols] or list(cols.values())
+    def style(r):
+        out = []
+        for c in key_cols:
+            s = getattr(ws[f"{c}{r}"], "_style", None)      # 병합된 셀(MergedCell)은 서식이 없을 수 있음
+            out.append(tuple(s) if s is not None else None)
+        return out
+    base = style(first)
+    last = first
+    for r in range(first + 1, real_max + 1):
+        if any(c.value not in (None, "") for c in ws[r]) or style(r) == base:
+            last = r
+    return last
+
+
 def _asset_sheet_info(ws, wb):
+    real_max = _real_max_row(ws)
     rows = [[c.value for c in r] for r in ws.iter_rows(min_row=1, max_row=15)]
     h = find_header_row(rows)
     if h is None:
@@ -154,13 +182,14 @@ def _asset_sheet_info(ws, wb):
     cols = {}
     for c in ws[h + 1]:
         f = header_field(c.value)
-        if f and f not in cols:
-            cols[f] = c.column_letter
+        if f and (f not in cols or _RANK[norm(c.value)] < _RANK[norm(ws[f"{cols[f]}{h + 1}"].value)]):
+            cols[f] = c.column_letter     # 같은 필드 후보가 여럿이면 동의어 순위가 높은 열(예: 'Hostname' > '자산명')
     prefilled = [c.value for r in ws.iter_rows(min_row=h + 2, max_row=h + 6) for c in r
                  if isinstance(c.value, str) and not c.value.startswith("=")]
+    last = _table_last_row(ws, h + 2, max(real_max, h + 2), cols)
     return {
         "sheet": ws.title, "header_row": h + 1, "cols": cols, "first": h + 2,
-        "capacity": ws.max_row - (h + 1), "last_row": ws.max_row,
+        "capacity": last - (h + 1), "last_row": last, "sheet_last_row": max(real_max, last),
         "all_sheets": wb.sheetnames, "prefilled": prefilled,
     }
 
@@ -203,7 +232,7 @@ def existing_assets(template: str) -> list:
     return out
 
 
-def fill_assets(template: str, asset_file: str | None, out: str, asset_type: str | None = None,
+def _fill_assets(template: str, asset_file: str | None, out: str, asset_type: str | None = None,
                 sheets: list | None = None, assets_override: list | None = None, skip: int = 0):
     """assets_override: 자산 순서를 직접 지정(이어쓰기). skip: 앞에서 skip개 자산 행은 건드리지 않는다."""
     import os
@@ -224,6 +253,8 @@ def fill_assets(template: str, asset_file: str | None, out: str, asset_type: str
     expanded = 0
     if need_last > info["last_row"]:  # 자산 수에 맞춰 양식 행 확장 (마지막 행의 서식/수식 복제)
         seq = {cols["asset_id"]} if "asset_id" in cols else set()
+        if info["sheet_last_row"] > info["last_row"]:       # 표 아래 여백/꼬리 행은 늘어난 자산 행만큼 아래로
+            p.shift_rows_down(sheet, info["last_row"] + 1, need_last - info["last_row"])
         for r in range(info["last_row"] + 1, need_last + 1):
             p.clone_row(sheet, info["last_row"], r, seq_cols=seq)
             expanded += 1
@@ -291,7 +322,8 @@ def _numbering_col(wsx, header_row: int, first: int, mapped_cols: dict):
 
 def _extend_asset_ranges(p, template: str, sheet: str, header_row: int, need_last: int) -> int:
     """다른 시트의 조회 수식이 자산 시트의 고정 범위(예: 'Assets'!$C$4:$K$6 = 샘플 2대)를 참조하면, 자산 수만큼 끝 행을 늘린다."""
-    head = r"'?" + re.escape(sheet) + r"'?!\$?[A-Z]{1,3}\$?" + str(header_row) + r":\$?[A-Z]{1,3}\$?"
+    # 범위 시작은 머리글 행 또는 첫 데이터 행(예: 'Assets'!$C$5:$K$5 = 샘플 1대)
+    head = r"'?" + re.escape(sheet) + r"'?!\$?[A-Z]{1,3}\$?(?:" + str(header_row) + "|" + str(header_row + 1) + r"):\$?[A-Z]{1,3}\$?"
     ends = set()
     for ws in openpyxl.load_workbook(template):
         for row in ws.iter_rows():
@@ -304,3 +336,15 @@ def _extend_asset_ranges(p, template: str, sheet: str, header_row: int, need_las
         for name in p.sheet_names:
             n += p.replace_in_sheet(name, "(" + head + ")" + str(e) + r"(?!\d)", r"\g<1>" + str(need_last), sqrefs=False)
     return n
+
+
+def fill_assets(template: str, asset_file: str | None, out: str, asset_type: str | None = None,
+                sheets: list | None = None, assets_override: list | None = None, skip: int = 0):
+    """_fill_assets 와 같다. DRM(문서보안) 파일은 Excel 로 일반 사본을 만들어 쓰고 결과도 Excel 로 다시 저장한다."""
+    from .excel_io import plain_inputs, resave
+    with plain_inputs(template, asset_file) as ((tpl, ast), via_excel):
+        r = _fill_assets(tpl, ast, out, asset_type, sheets, assets_override, skip)
+    if via_excel:
+        resave(out)
+        r["opened_with_excel"] = True
+    return r

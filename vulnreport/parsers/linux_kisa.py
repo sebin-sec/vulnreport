@@ -12,6 +12,7 @@ class Section:
     label: str          # ①, ②, ...
     title: str
     lines: list         # 증거 텍스트(공백 줄 제외)
+    head: str = ""      # 결과 파일에 적힌 소제목 줄 원문(예: '[ServerTokens]')
 
 
 @dataclass
@@ -30,6 +31,15 @@ class Block:
         parts = list(self.preface)
         for s in self.sections:
             parts.append(s.title)
+            parts.extend(s.lines)
+        return "\n".join(parts)
+
+    @property
+    def original_text(self) -> str:
+        """결과 파일에 적힌 모양 그대로의 증거(소제목 줄 원문 포함). 설정 파일 원문을 읽는 룰(웹·가상화)용."""
+        parts = list(self.preface)
+        for s in self.sections:
+            parts.append(s.head or s.title)
             parts.extend(s.lines)
         return "\n".join(parts)
 

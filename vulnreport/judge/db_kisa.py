@@ -2,7 +2,7 @@
 from vulnreport.data.kisa_db import ITEMS, applies as _applies, targets
 from vulnreport.parsers.linux_kisa import LinuxResult
 
-from . import db_rules, db_rules_cubrid, db_rules_mssql, db_rules_mongo, db_rules_mssql_extra, db_rules_oracle, db_rules_oracle_extra, db_rules_pg  # noqa: F401  (룰 등록)
+from . import db_rules, db_rules_cubrid, db_rules_mssql, db_rules_mongo, db_rules_mssql_extra, db_rules_oracle, db_rules_oracle_extra, db_rules_pg, db_rules_altibase  # noqa: F401  (룰 등록)
 from .base import INTERVIEW, NA, Verdict
 from .db_rules import DB_RULES, has_na
 

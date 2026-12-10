@@ -468,7 +468,7 @@ def u13(R, code):
         if m:
             algo = m.group(1).upper()
             break
-    if algo in ("SHA512", "SHA256", "YESCRYPT", "BCRYPT"):
+    if algo in ("SHA512", "SHA256", "SSHA512", "SSHA256", "YESCRYPT", "BCRYPT"):      # SSHA: AIX 솔트 SHA-2
         return V(code, GOOD, f"안전한 암호화 알고리즘({algo}) 사용", b.block_id)
     if algo:
         return V(code, BAD, f"취약한 암호화 알고리즘({algo}) 사용(SHA-2 이상 필요)", b.block_id)
@@ -662,6 +662,9 @@ def u26(R, code):
         return V(code, BAD, "/dev에 존재하지 않는 device 파일(일반 파일) 방치: " + ", ".join(e["path"] for e in files[:4]), b.block_id)
     if any(re.search(r"발견되지\s*않", l) for l in lines):
         return V(code, GOOD, "/dev에 불필요한 일반 파일 없음", b.block_id)
+    ent = entries(b)
+    if ent and all(re.search(r"/dev/(mqueue|shm)(/|$)", e["path"]) for e in ent):     # 찾은 파일이 모두 기준상 예외 경로
+        return V(code, GOOD, f"/dev 아래 일반 파일 {len(ent)}개는 모두 기준상 예외(/dev/shm, /dev/mqueue)", b.block_id)
     if any(re.search(r"\bfind\s+/dev\b", l) for l in lines) and not entries(b):      # find 를 실행했고 출력이 비어 있음
         return V(code, GOOD, "/dev에 불필요한 일반 파일 없음(find 결과 없음)", b.block_id)
     return interview(code, "/dev 점검 결과를 판별하지 못함", b.block_id)
@@ -869,7 +872,15 @@ def u09(R, code):
     hb = R.ev("U-31")
     if hb is not None:
         accounts |= set(_homes(hb))
-    user_groups = list(dict.fromkeys(n for n, g in gids if 1000 <= g < 60000 and n not in accounts))
+    primary = set()     # /etc/passwd 줄(이름:x:UID:GID:...)의 기본 GID: 계정이 쓰는 그룹이므로 구성원이 있는 그룹이다
+    for l in lines:
+        pm = re.match(r"^[\w.-]+:[^:]*:\d+:(\d+):", l.strip())
+        if pm:
+            primary.add(int(pm.group(1)))
+        gm = re.match(r"^[\w.-]+:[^:]*:\d+:([\w.,-]+)\s*$", l.strip())    # /etc/group 의 구성원 목록에 나오는 이름은 실제 계정이다
+        if gm:
+            accounts |= {x for x in gm.group(1).split(",") if x}
+    user_groups = list(dict.fromkeys(n for n, g in gids if 1000 <= g < 60000 and n not in accounts and g not in primary))
     if user_groups:
         return V(code, BAD, "구성원이 없는 일반 그룹 존재: " + ", ".join(user_groups[:8]), b.block_id)
     return V(code, GOOD, "구성원 없는 그룹은 시스템 기본 그룹/계정 개인 그룹뿐(일반 GID 없음)", b.block_id)
@@ -1352,7 +1363,7 @@ def u13(R, code):
         if m:
             algo = m.group(1).upper()
             break
-    if algo in ("SHA512", "SHA256", "YESCRYPT", "BCRYPT"):
+    if algo in ("SHA512", "SHA256", "SSHA512", "SSHA256", "YESCRYPT", "BCRYPT"):      # SSHA: AIX 솔트 SHA-2
         return V(code, GOOD, f"안전한 암호화 알고리즘({algo}) 사용", b.block_id)
     if algo:
         return V(code, BAD, f"취약한 암호화 알고리즘({algo}) 사용(SHA-2 이상 필요)", b.block_id)

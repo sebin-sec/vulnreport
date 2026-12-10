@@ -18,6 +18,14 @@ from .data.kisa_windows import NAMES_W, resolve_item as resolve_item_w
 from .judge.linux_kisa import judge_for_report
 from .judge.windows_kisa import judge_for_report as judge_for_report_w
 from .judge.db_kisa import judge_for_report as judge_for_report_d
+from .judge.pc_kisa import judge_for_report as judge_for_report_pc
+from .judge.web_kisa import judge_for_report as judge_for_report_web
+from .judge.hv_kisa import judge_for_report as judge_for_report_hv
+from .data.kisa_hv import NAMES_HV, resolve_item as resolve_item_hv
+from .judge.net_kisa import judge_for_report as judge_for_report_net
+from .data.kisa_net import NAMES_NET, resolve_item as resolve_item_net
+from .data.kisa_web import NAMES_WEB, resolve_item as resolve_item_web
+from .data.kisa_pc import NAMES_PC, resolve_item as resolve_item_pc
 from .data.kisa_db import NAMES_D, resolve_item as resolve_item_d
 from .judge.status import compose, status_text
 from .parsers.detect import detect_platform, parse_any
@@ -26,11 +34,11 @@ from .xlsx_patch import XlsxPatcher
 
 warnings.filterwarnings("ignore")
 
-RESULT_HDR = re.compile(r"(최초\s*결과|1차\s*(점검\s*)?결과|^진단$|^판정$|^결과$|점검\s*결과|진단\s*결과|판정\s*결과)")
+RESULT_HDR = re.compile(r"(최초\s*결과|1차\s*(점검\s*)?결과|^1차\s*점검$|^진단$|^판정$|^결과$|점검\s*결과|진단\s*결과|판정\s*결과)")
 DESC_HDR = re.compile(r"(최초\s*점검\s*내용|1차\s*(점검\s*)?(내용|설정)|현재\s*설정|현재\s*상태|^현황$|점검\s*현황|진단\s*현황|점검\s*내용|진단\s*내용|상세\s*내용)")
 SKIP_HDR = re.compile(r"(이행|조치|재점검)")
 CODE_HDR = re.compile(r"^(항목\s*코드|CODE|코드)$", re.I)
-NAME_HDR = re.compile(r"^(점검\s*항목|항목명|항목)$")
+NAME_HDR = re.compile(r"^(점검\s*항목|진단\s*항목|항목명|항목)$")
 
 
 def _h(v):
@@ -116,7 +124,13 @@ def detect_detail_layout(template: str):
             if ly.kind == "stacked" and ly.key_formula and (ly.last_row - ly.first_row + 1) < 2 * len(ly.items):
                 ly.kind = "sheet_per_asset"
     # 항목명이 수식으로 계산되는 작은 시트(예: 통합 시트)는 서버별 시트가 아니라 집계용이므로 제외
-    return [ly for ly in layouts if not (ly.kind == "sheet_per_asset" and ly.key_formula)]
+    layouts = [ly for ly in layouts if not (ly.kind == "sheet_per_asset" and ly.key_formula)]
+    # 값으로 채워진 통합표(행마다 Hostname 열이 있는 통합 시트)도 서버별 시트가 따로 있으면 서버 시트 원본으로 쓰지 않는다
+    per = [ly for ly in layouts if ly.kind == "sheet_per_asset"]
+    hosty = {ly.sheet for ly in per if _has_host_column(wbv[ly.sheet], ly.header_row)}
+    if hosty and len(hosty) < len(per):
+        layouts = [ly for ly in layouts if ly.sheet not in hosty]
+    return layouts
 
 
 # ------------------------------------------------------------------ 결과 파일 <-> 자산 매칭
@@ -159,8 +173,25 @@ def _dbms_of(path: str):
         pf, R = parse_any(path)
     except Exception:
         return None
+    if pf == "web":          # 웹 서비스: 한 서버에 Apache/Tomcat 등 여러 제품 -> 제품이 자산 구분 키
+        return getattr(R, "product", None)
     d = getattr(R, "dbms", None) if pf == "db" else None
     return {"postgresql": "postgres"}.get(d, d)
+
+
+_DATE_IN_NAME = re.compile(r"(?<!\d)(20\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?:[-_.]?(\d{4,6}))?(?!\d)")
+
+
+def _pick_latest(paths: list) -> tuple:
+    """같은 자산의 결과 파일 여럿 중 가장 최근 것. 모든 파일 이름에 날짜(20260901, 2026-09-01, 뒤 시각 포함)가 있으면 그것으로,
+    아니면 파일 수정 시각으로 비교한다(같으면 뒤에 준 파일). -> (사용할 파일, 버린 파일 목록, 비교 기준)"""
+    marks = [_DATE_IN_NAME.search(os.path.basename(p)) for p in paths]
+    if all(marks):
+        keys, how = [tuple(m.groups(default="")) for m in marks], "파일 이름의 날짜"
+    else:
+        keys, how = [os.path.getmtime(p) if os.path.exists(p) else 0 for p in paths], "파일 수정 시각"
+    best = max(range(len(paths)), key=lambda i: (keys[i], i))
+    return paths[best], [p for i, p in enumerate(paths) if i != best], how
 
 
 def match_results_ex(assets: list, results: list) -> dict:
@@ -185,6 +216,7 @@ def match_results_ex(assets: list, results: list) -> dict:
     a_host = [str(a.get("hostname") or "").lower() for a in assets]
     a_ips = [ips_of(a.get("ip")) for a in assets]
     matched, unmatched, ambiguous, ip_mismatch, how = {}, [], [], [], {}
+    many = {}                       # 자산 인덱스 -> 그 자산에 매칭된 결과 파일들(여럿이면 최신 하나만 쓰고 알린다)
     for hs, ips, path in entries:
         h = hs[0]
         cands = []
@@ -208,7 +240,8 @@ def match_results_ex(assets: list, results: list) -> dict:
                     cands, by = narrowed, by + "+DBMS"
         if len(cands) == 1:
             i = cands[0]
-            matched[i], how[i] = path, by          # 같은 자산의 결과가 여럿이면 마지막(최신) 사용
+            matched[i], how[i] = path, by
+            many.setdefault(i, []).append(path)
             if ips and a_ips[i] and not (ips & a_ips[i]):
                 ip_mismatch.append({"file": os.path.basename(path), "hostname": assets[i].get("hostname"),
                                     "result_ip": sorted(ips), "asset_ip": sorted(a_ips[i])})
@@ -221,7 +254,15 @@ def match_results_ex(assets: list, results: list) -> dict:
     if len(assets) == 1 and not matched and len(results) == 1:
         matched[0] = results[0].split("=", 1)[-1]
         unmatched, ambiguous = [], []
-    return {"matched": matched, "unmatched": unmatched, "ambiguous": ambiguous, "ip_mismatch": ip_mismatch, "how": how}
+    duplicates = []
+    for i, ps in many.items():
+        if len(ps) > 1:
+            use, skip, basis = _pick_latest(ps)
+            matched[i] = use
+            duplicates.append({"hostname": assets[i].get("hostname"), "ip": assets[i].get("ip"), "used": os.path.basename(use),
+                               "skipped": [os.path.basename(p) for p in skip], "by": basis})
+    return {"matched": matched, "unmatched": unmatched, "ambiguous": ambiguous, "ip_mismatch": ip_mismatch, "how": how,
+            "duplicates": duplicates}
 
 
 def match_results(assets: list, results: list):
@@ -236,7 +277,7 @@ def _judged(cache: dict, path: str, report: dict):
     if path not in cache:
         try:
             pf, R = parse_any(path)
-            vs = {"windows": judge_for_report_w, "db": judge_for_report_d}.get(pf, judge_for_report)(R)
+            vs = {"windows": judge_for_report_w, "db": judge_for_report_d, "pc": judge_for_report_pc, "web": judge_for_report_web, "hv": judge_for_report_hv, "net": judge_for_report_net}.get(pf, judge_for_report)(R)
             for k, v in vs.items():          # 현황 칸용: 결과 파일에 있던 해당 항목의 현황 원문
                 v.status = status_text(R, k)
             nogap = [k for k, v in vs.items() if v.reason.startswith("결과 파일에서 해당 항목 증거를 찾지 못함")]
@@ -250,18 +291,24 @@ def _judged(cache: dict, path: str, report: dict):
     return cache[path]
 
 
-def _write_block(p: XlsxPatcher, sheet: str, layout: DetailLayout, base_row: int, verdicts: dict, stats: dict):
-    pre = next((str(k)[:2] for k in verdicts), "U-")      # 판정 키 접두(W-/D-/U-)로 항목 이름 대응표를 고른다
-    resolver = {"W-": resolve_item_w, "D-": resolve_item_d}.get(pre, resolve_item)
+def _write_block(p: XlsxPatcher, sheet: str, layout: DetailLayout, base_row: int, verdicts: dict, stats: dict, sink=None):
+    """sink(dict)를 주면 쓴 값을 {행: (결과, 내용)} 으로 남긴다(통합표 캐시값용)."""
+    pre = next((str(k).split("-")[0] + "-" for k in verdicts), "U-")      # 판정 키 접두(W-/D-/U-)로 항목 이름 대응표를 고른다
+    resolver = {"W-": resolve_item_w, "D-": resolve_item_d, "PC-": resolve_item_pc, "WEB-": resolve_item_web, "HV-": resolve_item_hv, "N-": resolve_item_net}.get(pre, resolve_item)
     for off, code, name in layout.items:
         key, how = resolver(name or "")
+        if key is None and pre != "N-" and str(code or "").strip() in verdicts:      # 항목명이 수식이라 값이 없는 양식은 항목 코드로 짝짓는다
+            key, how = str(code).strip(), "항목 코드"
         row = base_row + off
         if key is None or key not in verdicts:
             stats["skipped"].append((name, how))
             continue
         v = verdicts[key]
+        text = compose(v.reason, v.status)
         p.set_value(sheet, f"{layout.result_col}{row}", v.result)
-        p.set_value(sheet, f"{layout.desc_col}{row}", compose(v.reason, v.status))
+        p.set_value(sheet, f"{layout.desc_col}{row}", text)
+        if sink is not None:
+            sink[row] = (v.result, text)
         stats["filled"] += 1
         stats["counts"][v.result] = stats["counts"].get(v.result, 0) + 1
 
@@ -271,8 +318,8 @@ def _fill_per_asset(template_with_assets: str, assets: list, matched: dict, out:
     from .xlsx_sheets import valid_sheet_name
     from .data.kisa_unix import NAMES_2026, norm
     is_tmpl_name = lambda l: bool(re.search(r"template|템플릿|양식", l.sheet, re.I))
-    pre = "W-" if any(str(c).startswith("W-") for _, c, _ in layouts[0].items) else ("D-" if any(str(c).startswith("D-") for _, c, _ in layouts[0].items) else "U-")
-    cur = {norm(n) for n in {"W-": NAMES_W, "D-": NAMES_D}.get(pre, NAMES_2026).values()}
+    pre = "N-" if any(re.match(r"N-\d", str(c)) for _, c, _ in layouts[0].items) else "HV-" if any(str(c).startswith("HV-") for _, c, _ in layouts[0].items) else "WEB-" if any(str(c).startswith("WEB-") for _, c, _ in layouts[0].items) else "PC-" if any(str(c).startswith("PC-") for _, c, _ in layouts[0].items) else "W-" if any(str(c).startswith("W-") for _, c, _ in layouts[0].items) else ("D-" if any(str(c).startswith("D-") for _, c, _ in layouts[0].items) else "U-")
+    cur = {norm(n) for n in {"W-": NAMES_W, "D-": NAMES_D, "PC-": NAMES_PC, "WEB-": NAMES_WEB, "HV-": NAMES_HV, "N-": NAMES_NET}.get(pre, NAMES_2026).values()}
     # 복제 원본: 현행(2026판) 항목명과 가장 많이 일치하는 시트. 동점이면 이름이 template 인 시트.
     # (template 시트가 구판이고 샘플 시트가 최신 구성인 양식이 있어서 이름만으로 고르지 않는다)
     score = lambda l: sum(norm(n) in cur for _, _, n in l.items) / max(len(l.items), 1)
@@ -304,20 +351,21 @@ def _fill_per_asset(template_with_assets: str, assets: list, matched: dict, out:
             n, k = base[: 31 - len(suffix)] + suffix, k + 1
         if n != base:
             report["warnings"].append(f"Hostname '{base}' 중복 또는 기존 시트 이름과 충돌: 시트 이름을 '{n}'로 만들었습니다"
-                                      "(양식의 Hostname 조회 수식은 시트 이름으로 자산을 찾으므로 확인이 필요합니다)")
+                                      "(시트 안의 Hostname 칸은 호스트명 값으로 고정)")
         names.append(n)
     old_slot_names = list(slots)
     for s in foreign:
         p.delete_sheet(s)
-    for n in names[len(slots):]:                      # 원본이 깨끗한 상태일 때 먼저 복제한다
-        p.clone_sheet(tmpl.sheet, n)
+    for i, s in enumerate(slots):                     # 이름 충돌을 피하려고 임시 이름을 거친다(샘플 시트 이름과 같은 자산이 있을 수 있음)
+        p.rename_sheet(s, f"__slot{i}")
+    src = f"__slot{slots.index(tmpl.sheet)}" if tmpl.sheet in slots else tmpl.sheet
+    for n in names[len(slots):]:                      # 원본이 깨끗한 상태일 때(값 입력 전) 먼저 복제한다
+        p.clone_sheet(src, n)
     if keep_other:                                    # 구판 template 시트를 현행 구성의 빈 시트로 교체
         old_t = keep_other[0]
-        p.clone_sheet(tmpl.sheet, "__newtmpl")
+        p.clone_sheet(src, "__newtmpl")
         p.delete_sheet(old_t)
         p.rename_sheet("__newtmpl", old_t)
-    for i, s in enumerate(slots):                     # 이름 충돌을 피하려고 임시 이름을 거친다
-        p.rename_sheet(s, f"__slot{i}")
     for i, s in enumerate(slots):
         if i < len(names):
             p.rename_sheet(f"__slot{i}", names[i])
@@ -325,16 +373,23 @@ def _fill_per_asset(template_with_assets: str, assets: list, matched: dict, out:
             p.delete_sheet(f"__slot{i}")              # 자산보다 샘플 시트가 많으면 남는 시트 제거
     # 시트 순서: 원래 순서를 유지하고, 서버 시트는 template 바로 뒤에 둔다(없으면 맨 뒤)
     tname = keep_other[0] if keep_other else (tmpl.sheet if is_tmpl_name(tmpl) else None)
-    base = [n for n in orig_order if n in p.sheet_names]
+    base = [n for n in orig_order if n in p.sheet_names and n not in names]   # 샘플 시트와 이름이 같은 서버 시트도 서버 시트 자리로
     pos = base.index(tname) + 1 if tname in base else len(base)
     final = base[:pos] + [n for n in names if n not in base] + base[pos:]
     if sorted(final) == sorted(p.sheet_names):
         p.reorder_sheets(final)
     from .asset_fill import find_asset_sheet
     _sync_summary_headers(p, old_slot_names + foreign, names, report, exclude={find_asset_sheet(template_with_assets)["sheet"]})
-    cache = {}
+    _fix_summaries(p, template_with_assets, names, tmpl, report)
+    cache, sinks = {}, {}
+    host_cells = _sheetname_cells(template_with_assets, tmpl.sheet)
     for idx, a in enumerate(assets):
         report["sheet_names"][a.get("hostname")] = names[idx]
+        if a.get("hostname") and names[idx] != a.get("hostname"):
+            # 시트 이름이 호스트명과 다르면(중복으로 _2 등) 시트 이름을 호스트명으로 읽는 칸을 호스트명 값으로 고정해 자산 조회가 맞게 한다
+            for ref in host_cells:
+                from .summary_fill import _force_value
+                _force_value(p, names[idx], ref, a.get("hostname"))
         if idx not in matched:
             continue
         path = matched[idx]
@@ -342,13 +397,52 @@ def _fill_per_asset(template_with_assets: str, assets: list, matched: dict, out:
         if verdicts is None:      # 지원하지 않는 형식: 가짜 값을 넣지 않고 건너뛴다(오류는 report['errors']에 기록)
             continue
         stats = {"filled": 0, "counts": {}, "skipped": []}
-        _write_block(p, names[idx], tmpl, tmpl.first_row, verdicts, stats)
+        _write_block(p, names[idx], tmpl, tmpl.first_row, verdicts, stats, sink=sinks.setdefault(idx, {}))
         report["filled_assets"].append({"hostname": a.get("hostname"), "ip": a.get("ip"), "result_file": os.path.basename(path),
                                         "items": stats["filled"], "counts": stats["counts"],
                                         "not_in_scope": sorted({n for n, how in stats["skipped"] if how == "범위 밖"}),
                                         "unmatched_items": sorted({n for n, how in stats["skipped"] if how != "범위 밖"})})
+    _fill_combined_sheets(p, template_with_assets, assets, names, tmpl, report,
+                          lambda i, r: sinks.get(i, {}).get(r, ("", "")))
     p.save(out)
     return report
+
+
+def _sheetname_cells(path: str, sheet: str) -> list:
+    """서버 시트 원본에서 시트 이름을 호스트명으로 읽는 칸(=MID(CELL("filename",A1),...) 등)의 주소."""
+    ws = openpyxl.load_workbook(path, data_only=False)[sheet]
+    return [c.coordinate for row in ws.iter_rows(max_row=min(ws.max_row, 10)) for c in row
+            if isinstance(c.value, str) and c.value.startswith("=") and 'CELL("filename"' in c.value.replace(" ", "")]
+
+
+def _fix_summaries(p: XlsxPatcher, path: str, names: list, tmpl: "DetailLayout", report: dict):
+    """통계 시트의 대상 별 표를 서버 수에 맞추고, 요약 시트의 빈 주소 보조 칸을 채운다."""
+    from .asset_fill import find_asset_sheet
+    from .summary_fill import fill_per_server_stats, repair_summary_addresses
+    from .combined_fill import find_combined
+    wb = openpyxl.load_workbook(path, data_only=False)
+    skip = {find_asset_sheet(path)["sheet"], tmpl.sheet, *names}
+    skip |= {c["sheet"] for c in find_combined(wb, exclude=skip)}      # 통합표는 따로 다시 만든다
+    fill_per_server_stats(p, wb, names, tmpl, report, exclude=skip)
+    repair_summary_addresses(p, wb, tmpl, report, exclude=skip)
+
+
+def _fill_combined_sheets(p: XlsxPatcher, path: str, assets: list, names: list, tmpl: "DetailLayout", report: dict,
+                          cached, keep_old: bool = False):
+    """서버별 시트 양식에 통합표 시트(행마다 Hostname 이 있는 서버 x 항목 표)가 있으면 서버 수만큼 새로 채운다."""
+    from .asset_fill import find_asset_sheet
+    from .combined_fill import fill_combined, find_combined
+    wb = openpyxl.load_workbook(path, data_only=False)
+    info = find_asset_sheet(path)
+    for comb in find_combined(wb, exclude={info["sheet"], tmpl.sheet, *names}):
+        if comb["sheet"] not in p.sheet_names:
+            continue
+        try:
+            r = fill_combined(p, wb, comb, assets, names, tmpl, info, cached, keep_old=keep_old)
+        except Exception as e:      # 처음 보는 구성의 통합표: 서버 시트 입력은 그대로 두고 이 시트만 양식대로 남긴다
+            report["warnings"].append(f"통합표 시트 '{comb['sheet']}' 를 채우지 못해 양식 그대로 두었습니다({type(e).__name__}: {e})")
+            continue
+        report.setdefault("combined_sheets", []).append(r)
 
 
 def _append_per_asset(path: str, assets: list, matched: dict, out: str, layouts: list, overwrite_hosts, n_existing: int):
@@ -390,8 +484,10 @@ def _append_per_asset(path: str, assets: list, matched: dict, out: str, layouts:
         _sync_summary_headers(p, old_names, names, report, exact=True,
                               exclude={find_asset_sheet(path)["sheet"], *names, *(l.sheet for l in tmpls)})
     tmpl = tmpls[0] if tmpls else servers[0]
+    if new_assets:
+        _fix_summaries(p, path, names, tmpl, report)
     ws_old = openpyxl.load_workbook(path, data_only=False)
-    cache, ow = {}, {str(h).lower() for h in overwrite_hosts}
+    cache, ow, sinks = {}, {str(h).lower() for h in overwrite_hosts}, {}
     for idx, a in enumerate(assets):
         report["sheet_names"][a.get("hostname")] = names[idx]
         if idx not in matched:
@@ -405,17 +501,84 @@ def _append_per_asset(path: str, assets: list, matched: dict, out: str, layouts:
         if verdicts is None:
             continue
         stats = {"filled": 0, "counts": {}, "skipped": []}
-        _write_block(p, names[idx], tmpl, tmpl.first_row, verdicts, stats)
+        _write_block(p, names[idx], tmpl, tmpl.first_row, verdicts, stats, sink=sinks.setdefault(idx, {}))
         report["filled_assets"].append({"hostname": a.get("hostname"), "ip": a.get("ip"), "result_file": os.path.basename(pth),
                                         "items": stats["filled"], "counts": stats["counts"],
                                         "not_in_scope": sorted({n for n, how in stats["skipped"] if how == "범위 밖"}),
                                         "unmatched_items": sorted({n for n, how in stats["skipped"] if how != "범위 밖"})})
+
+    def _cached(i, r):                # 새로 쓴 칸은 쓴 값, 기존 서버 시트는 이전 보고서의 값
+        if r in sinks.get(i, {}):
+            return sinks[i][r]
+        if i < n_existing:
+            w = ws_old[names[i]]
+            return w[f"{tmpl.result_col}{r}"].value, w[f"{tmpl.desc_col}{r}"].value
+        return "", ""
+    _fill_combined_sheets(p, path, assets, names, tmpl, report, _cached, keep_old=True)
     p.save(out)
     return report
 
 
+def _server_header_run(ws, hr: int, first: int):
+    """first 열부터 오른쪽으로, 머리글이 글자이고 바로 아래 행 수식이 first 열과 같은 모양(자기 열 문자만 다름)인 열들.
+    아래 행이 수식이 아니면 None(판단 근거 없음)."""
+    from openpyxl.utils import get_column_letter as _L
+
+    def sig(c):
+        v = ws.cell(row=hr + 1, column=c).value
+        if not (isinstance(v, str) and v.startswith("=")):
+            return None
+        return re.sub(rf"(?<![A-Z$]){_L(c)}(?=\$?\d)", "#", v)
+    s0 = sig(first)
+    if s0 is None or "#" not in s0:
+        return None
+    run, c = [first], first + 1
+    while c <= ws.max_column:
+        h = ws.cell(row=hr, column=c).value
+        if not (isinstance(h, str) and h.strip() and not h.startswith("=")) or sig(c) != s0:
+            break
+        run.append(c)
+        c += 1
+    return run
+
+
+def _own_header_ref(ws, hr: int, c: int) -> bool:
+    """hr+1 행 c 열 수식이 자기 열의 hr 행 머리글(상대 열, 절대 행: 예 G$1)을 시트 이름으로 써서 INDIRECT 로 읽는지
+    (예: INDIRECT("'"&G$1&"'!"&$A2)). 머리글을 값 비교에만 쓰는 통계 수식(…=E$5)은 해당하지 않는다."""
+    from openpyxl.utils import get_column_letter as _L
+    v = ws.cell(row=hr + 1, column=c).value
+    return isinstance(v, str) and v.startswith("=") and "INDIRECT" in v.upper() and \
+        re.search(rf"(?<![A-Z$]){_L(c)}\${hr}\s*&\s*\"'?!", v) is not None
+
+
+def _clear_cells(p: XlsxPatcher, sheet: str, cols: set, r1: int, r2: int):
+    """지정 열·행 범위 셀의 값/수식을 지운다(셀 서식은 유지)."""
+    from .xlsx_patch import NS, split_ref
+    sd = p._tree(sheet).getroot().find(f"{{{NS}}}sheetData")
+    inside = lambda c: split_ref(c.get("r"))[0] in cols and r1 <= split_ref(c.get("r"))[1] <= r2
+    # 지울 칸이 공유 수식의 원본이면, 남는 칸 중 그 공유 수식을 쓰는 칸을 일반 수식으로 바꿔 둔다
+    gone = {f.get("si") for row in sd for c in row if inside(c)
+            for f in [c.find(f"{{{NS}}}f")] if f is not None and f.get("t") == "shared" and f.text}
+    if gone:
+        keep = [(c, f) for row in sd for c in row if not inside(c)
+                for f in [c.find(f"{{{NS}}}f")] if f is not None and f.get("t") == "shared" and f.get("si") in gone]
+        resolved = [(f, p.resolve_formula(sheet, c.get("r"))) for c, f in keep]
+        for f, text in resolved:
+            for k in ("t", "si", "ref"):
+                f.attrib.pop(k, None)
+            f.text = text
+    for row in sd:
+        if r1 <= int(row.get("r")) <= r2:
+            for c in row:
+                if split_ref(c.get("r"))[0] in cols:
+                    for ch in list(c):
+                        c.remove(ch)
+                    c.attrib.pop("t", None)
+    p._drop_calc_chain()
+
+
 def _sync_summary_headers(p: XlsxPatcher, old_names: list, names: list, report: dict, exclude=(), exact: bool = False):
-    """집계 시트(서버_1차요약 등)의 서버 열 머리글(서버 시트 이름)을 새 시트 이름으로 바꾸고, 서버가 더 많으면 열을 복제한다.
+    """집계 시트(서버별 1차 요약 등)의 서버 열 머리글(서버 시트 이름)을 새 시트 이름으로 바꾸고, 서버가 더 많으면 열을 복제한다.
 
     머리글 행(1~5행)에서 기존 서버 시트 이름과 같은 글자를 가진 셀을 서버 열로 본다."""
     import openpyxl as _ox
@@ -429,12 +592,29 @@ def _sync_summary_headers(p: XlsxPatcher, old_names: list, names: list, report: 
         if ws.title not in p.sheet_names or ws.title in skip:
             continue
         for hr in range(1, 6):
-            cols = [c for c in ws[hr] if isinstance(c.value, str) and c.value.strip().lower() in old]
-            if not cols:
-                continue
+            # 1) 아래 행 수식이 자기 열 머리글(예: INDIRECT("'"&G$1&"'!"&$A2))을 시트 이름으로 쓰는 열 = 서버 열.
+            #    머리글이 비어 있거나 다른 샘플 이름이어도 알아본다(이어쓰기는 기존 이름 순서 일치 확인을 위해 2)만 사용)
+            own = [] if exact else [c for c in range(1, ws.max_column + 1) if _own_header_ref(ws, hr, c)]
+            by_formula = bool(own)
+            if own:
+                run = [own[0]]
+                while run[-1] + 1 in own:
+                    run.append(run[-1] + 1)
+                cols = [ws.cell(row=hr, column=c) for c in run]
+            else:
+                # 2) 머리글에 기존 서버 시트 이름이 적힌 열
+                cols = [c for c in ws[hr] if isinstance(c.value, str) and c.value.strip().lower() in old]
+                if not cols:
+                    continue
+                if not exact:
+                    run = _server_header_run(ws, hr, cols[0].column)
+                    if run:      # 샘플 서버 이름이 여러 개(또는 중복) 적힌 머리글: 아래 행 수식 모양이 같은 열까지 서버 열로 본다
+                        cols = [ws.cell(row=hr, column=c) for c in run]
             first, last = cols[0].column, cols[-1].column
             if [c.column for c in cols] != list(range(first, last + 1)):
                 continue   # 서버 열이 연속이 아니면 건드리지 않는다
+            if any(re.match(r"^\s*(hostname|호스트\s*명|서버\s*명)\s*$", str(ws.cell(row=r, column=first).value or ""), re.I) for r in range(1, hr)):
+                break      # 위 칸이 'Hostname' 머리글이면 세로 표(통합표)의 데이터 값이지 서버 열 머리글이 아니다
             if exact and [c.value.strip().lower() for c in cols] != [o.lower() for o in old_names]:
                 continue   # 이어쓰기: 머리글이 기존 서버 시트 이름과 순서까지 같을 때만 서버 열로 본다
             letters = [c.column_letter for c in cols]
@@ -444,8 +624,10 @@ def _sync_summary_headers(p: XlsxPatcher, old_names: list, names: list, report: 
                 if i >= len(letters):
                     p.clone_column(ws.title, letters[-1], col)
                 p.set_value(ws.title, f"{col}{hr}", n)
-            for i in range(len(names), len(letters)):   # 자산이 더 적으면 남는 서버 열 머리글만 비운다
+            for i in range(len(names), len(letters)):   # 자산이 더 적으면 남는 서버 열 머리글을 비운다
                 p.set_value(ws.title, f"{letters[i]}{hr}", "")
+            if by_formula and len(letters) > len(names):  # 빈 머리글을 시트 이름으로 읽는 수식은 #REF! 가 되므로 함께 비운다(서식 유지)
+                _clear_cells(p, ws.title, set(letters[len(names):]), hr + 1, max_row)
             last_col = p._col_letter(first + max(len(names), 1) - 1)
             fcol = ws.cell(row=hr + 1, column=1).column  # noqa
             # 취약률 같은 행 집계 수식의 범위를 서버 열 전체로 넓힌다 (예: COUNTIF(G2:G2,...) -> COUNTIF(G2:K2,...))
@@ -455,6 +637,15 @@ def _sync_summary_headers(p: XlsxPatcher, old_names: list, names: list, report: 
                             re.search(rf"\b{letters[0]}{r}:\$?[A-Z]+\$?{r}\b", c.value):
                         new = re.sub(rf"\b{letters[0]}{r}:\$?[A-Z]+\$?{r}\b", f"{letters[0]}{r}:{last_col}{r}", c.value)
                         p.set_formula(ws.title, c.coordinate, new)
+            # 통계 시트가 따옴표 안 문자열로 서버 열 범위를 적어 INDIRECT 로 읽는 경우(예: INDIRECT($AB$10&"!G2:U39")):
+            # 첫 서버 칸에서 시작하는 문자열 범위의 끝 열을 새 마지막 서버 열까지 넓힌다
+            last_n = col_to_num(last_col)
+
+            def _widen(m, _last=last_col, _ln=last_n):
+                return m.group(1) + (_last if first <= col_to_num(m.group(2)) < _ln else m.group(2)) + m.group(3)
+            lit = rf'(!\$?{letters[0]}\$?{hr + 1}:\$?)([A-Z]{{1,3}})(\$?\d+")'
+            for name in p.sheet_names:
+                p.replace_in_sheet(name, lit, _widen, sqrefs=False)
             report.setdefault("summary_sheets_updated", []).append(
                 {"sheet": ws.title, "header_row": hr, "server_columns": len(names)})
             break
@@ -471,8 +662,13 @@ def _find_server_matrices(path: str, detail_sheet: str):
         if ws.title == detail_sheet:
             continue
         for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 40)):
-            cols = [c.column for c in row if isinstance(c.value, str) and c.value.startswith("=") and needle in c.value]
-            if len(cols) >= 8 and cols == list(range(cols[0], cols[-1] + 1)):
+            cells = [c for c in row if isinstance(c.value, str) and c.value.startswith("=") and needle in c.value]
+            cols = [c.column for c in cells]
+            if not cols or cols != list(range(cols[0], cols[-1] + 1)):
+                continue
+            # 서버 열이 적게(예: 샘플 1대) 만들어진 양식: 각 수식이 자기 열의 서버 번호 칸(예: H$3)을 참조하면 매트릭스로 본다
+            own_col = all(re.search(rf"(?<![A-Z$]){c.column_letter}\$\d+(?!\d)", c.value) for c in cells)
+            if len(cols) >= 8 or own_col:
                 out.append((ws.title, cols[0], cols[-1]))
                 break
     return out
@@ -569,11 +765,12 @@ def fill_results(template_with_assets: str, assets: list, matched: dict, out: st
     return report
 
 
-def assets_from_results(results: list):
+def assets_from_results(results: list, dups: list | None = None):
     """자산목록이 없을 때 결과 파일에서 자산(호스트명/IP/OS)을 뽑는다. -> (자산 목록, 자산과 1:1로 대응시킨 결과 지정 목록)
-    호스트명: 수동 지정 > 파일명 > 파일 머리글/본문 > 파일 이름. 같은 (호스트명, IP)는 한 자산으로 합친다(마지막 파일 사용)."""
+    호스트명: 수동 지정 > 파일명 > 파일 머리글/본문 > 파일 이름. 같은 (호스트명, IP, DBMS/웹 제품)은 한 자산으로 합치고
+    가장 최근 결과를 쓴다(_pick_latest). 버린 결과는 dups 에 담는다."""
     from .parsers.sysinfo import sysinfo
-    by, order = {}, []
+    by, order, paths = {}, [], {}
     for r in results:
         if "=" in r and not os.path.exists(r):
             k, path = r.split("=", 1)
@@ -585,10 +782,34 @@ def assets_from_results(results: list):
         info = sysinfo(path)
         host = kh or info["hostname"] or _host_of(path) or re.sub(r"\.(txt|log|result)$", "", os.path.basename(path), flags=re.I)
         ips = sorted(kips) or info["ips"]
-        key = (host.lower(), ips[0] if ips else None, info.get("dbms"))
+        key = (host.lower(), ips[0] if ips else None, info.get("dbms") or info.get("dbms_label"))
         if key not in by:
             order.append(key)
-        by[key] = ({"hostname": host, "ip": ips[0] if ips else None, "os": info["os"], "platform": info.get("dbms_label")}, path)
+        paths.setdefault(key, []).append(path)
+        by[(key, path)] = ({"hostname": host, "ip": ips[0] if ips else None, "os": info["os"], "platform": info.get("dbms_label"),
+                            "vendor": info.get("vendor"), "model": info.get("model")}, path)
+        by[key] = by[(key, path)]
+    for k in [k for k in order if k[1] is None]:      # IP 를 모르는 결과: 호스트명·제품이 같고 IP 가 있는 자산이 하나뿐이면 그 자산의 결과
+        same = [o for o in order if o[1] is not None and o[0] == k[0] and o[2] == k[2]]
+        if len(same) == 1:
+            paths[same[0]] += paths.pop(k)
+            for p in paths[same[0]]:
+                by[(same[0], p)] = by.get((same[0], p)) or (dict(by[same[0]][0]), p)
+            order.remove(k)
+    for k in [k for k in order if k[1] is None]:      # 같은 호스트명의 다른 자산(다른 제품)에 IP 가 하나뿐이면 그 IP
+        known = {o[1] for o in order if o[0] == k[0] and o[1]}
+        if len(known) == 1:
+            ip = known.pop()
+            for p in paths[k]:
+                by[(k, p)] = (dict(by[(k, p)][0], ip=ip), p)
+            by[k] = (dict(by[k][0], ip=ip), by[k][1])
+    for k in order:
+        if len(paths[k]) > 1:
+            use, skip, basis = _pick_latest(paths[k])
+            by[k] = by[(k, use)]           # 자산 정보(OS 등)도 사용한 결과 파일 기준
+            if dups is not None:
+                dups.append({"hostname": by[k][0]["hostname"], "ip": by[k][0]["ip"], "used": os.path.basename(use),
+                             "skipped": [os.path.basename(p) for p in skip], "by": basis})
     assets = [by[k][0] for k in order]
     keyed = [f"{by[k][0]['hostname']}@{by[k][0]['ip']}={by[k][1]}" if by[k][0]["ip"] else f"{by[k][0]['hostname']}={by[k][1]}" for k in order]
     return assets, keyed
@@ -623,7 +844,7 @@ def _align_assets(existing: list, listed: list):
     return ordered + [listed[i] for i in rest], len(existing), sorted(x for x in by_order if x)
 
 
-def build_report(template: str, asset_file: str | None, results: list, out: str, asset_type=None, sheets=None,
+def _build_report(template: str, asset_file: str | None, results: list, out: str, asset_type=None, sheets=None,
                  append: bool = False, overwrite_hosts=()):
     """자산목록 입력 + 결과 파일 판정 입력을 한 번에 수행.
 
@@ -650,22 +871,22 @@ def build_report(template: str, asset_file: str | None, results: list, out: str,
     if unsupported and not results:
         raise UnsupportedFormat("; ".join(f"{u['file']}: {u['reason']}" for u in unsupported[:2]))
     if t0 is None and not asset_file:
-        t0 = next(({"linux": "unix_server", "windows": "windows_server", "db": "db"}[x] for x in plats.values() if x), None)
-    want = {"unix_server": "linux", "windows_server": "windows", "db": "db"}.get(t0)
+        t0 = next(({"linux": "unix_server", "windows": "windows_server", "db": "db", "pc": "pc", "web": "web_was", "hv": "virtualization", "net": "network"}[x] for x in plats.values() if x), None)
+    want = {"unix_server": "linux", "windows_server": "windows", "db": "db", "pc": "pc", "web_was": "web", "virtualization": "hv", "network": "net"}.get(t0)
     wrong = []
     if want:
         wrong = [r for r in results if plats[r] not in (None, want)]
         results = [r for r in results if r not in wrong]
         if wrong and not results:
             names = ", ".join(os.path.basename(path_of(r)) for r in wrong[:3])
-            raise ValueError(f"이 양식은 '{label_of(t0)}' 용인데 올린 결과 파일({names})은 다른 유형({ {'linux': 'Linux', 'windows': 'Windows', 'db': 'DBMS'}.get(plats[wrong[0]], '다른') })의 결과입니다. "
+            raise ValueError(f"이 양식은 '{label_of(t0)}' 용인데 올린 결과 파일({names})은 다른 유형({ {'linux': 'Linux', 'windows': 'Windows', 'db': 'DBMS', 'pc': 'PC', 'web': '웹 서비스', 'hv': '가상화 장비', 'net': '네트워크 장비'}.get(plats[wrong[0]], '다른') })의 결과입니다. "
                              "양식과 같은 유형의 결과 파일을 올려 주세요.")
     elif t0 is not None and results:
-        raise ValueError(f"이 양식은 '{label_of(t0)}' 용으로 판별되었습니다. 현재 판정 엔진은 Unix/Linux 서버, Windows 서버, DBMS 결과만 지원하므로 "
+        raise ValueError(f"이 양식은 '{label_of(t0)}' 용으로 판별되었습니다. 현재 판정 엔진은 Unix/Linux 서버, Windows 서버, DBMS, PC, 웹 서비스, 가상화 장비, 네트워크 장비 결과만 지원하므로 "
                          "이 양식에는 결과를 입력할 수 없습니다(자산목록만 채우려면 `python -m vulnreport assets ...`).")
-    derived = None
+    derived, dups = None, []
     if not asset_file:        # 자산목록이 없으면 결과 파일에서 뽑을 수 있는 만큼(호스트명/IP/OS) 자산으로 쓴다
-        derived, results = assets_from_results(results)
+        derived, results = assets_from_results(results, dups)
     if append:
         exist = existing_assets(template)
         lay = detect_detail_layout(template)
@@ -682,10 +903,10 @@ def build_report(template: str, asset_file: str | None, results: list, out: str,
     else:
         r_assets = fill_assets(template, asset_file, tmp, t0, sheets, assets_override=derived)
         assets, n_exist, by_order = (derived if derived is not None else read_asset_list(asset_file, r_assets["report_type"], sheets).assets), 0, []
-    if r_assets["report_type"] not in ("unix_server", "windows_server", "db"):
+    if r_assets["report_type"] not in ("unix_server", "windows_server", "db", "pc", "web_was", "virtualization", "network"):
         if os.path.exists(tmp):
             os.remove(tmp)
-        raise ValueError(f"이 양식은 '{r_assets['report_type_label']}' 용으로 판별되었습니다. 현재 판정 엔진은 Unix/Linux 서버, Windows 서버, DBMS 결과만 지원하므로 "
+        raise ValueError(f"이 양식은 '{r_assets['report_type_label']}' 용으로 판별되었습니다. 현재 판정 엔진은 Unix/Linux 서버, Windows 서버, DBMS, PC, 웹 서비스, 가상화 장비, 네트워크 장비 결과만 지원하므로 "
                          "이 양식에는 결과를 입력할 수 없습니다(자산목록만 채우려면 `python -m vulnreport assets ...`).")
     m = match_results_ex(assets, results)
     matched = m["matched"]
@@ -698,7 +919,12 @@ def build_report(template: str, asset_file: str | None, results: list, out: str,
         except PermissionError:
             pass
     no_result = [a.get("hostname") for i, a in enumerate(assets) if i not in matched]
-    return {"assets": r_assets, "results": r_fill, "assets_without_result": no_result,
+    dups += m.get("duplicates", [])
+    for d in dups:           # 버린 결과 파일은 반드시 알린다(같은 서버를 여러 번 점검한 결과 등)
+        r_fill.setdefault("warnings", []).append(
+            f"'{d['hostname']}' 의 결과 파일이 여러 개라 가장 최근 것({d['used']}, {d['by']} 기준)만 넣고 "
+            f"{len(d['skipped'])}개는 넣지 않았습니다: {', '.join(d['skipped'])}")
+    return {"assets": r_assets, "results": r_fill, "assets_without_result": no_result, "duplicate_results": dups,
             "unmatched_result_files": [os.path.basename(u) for u in m["unmatched"]],
             "ambiguous": m["ambiguous"], "ip_mismatch": m["ip_mismatch"],
             "match_how": [{"hostname": assets[i].get("hostname"), "ip": assets[i].get("ip"), "by": h} for i, h in sorted(m["how"].items())],
@@ -707,3 +933,16 @@ def build_report(template: str, asset_file: str | None, results: list, out: str,
             "unsupported_files": unsupported,
             "append": append, "existing_assets": n_exist, "matched_by_order": by_order, "skipped_existing": r_fill.get("skipped_existing", []),
             "assets_hostnames": [a.get("hostname") for a in assets]}
+
+
+def build_report(template: str, asset_file: str | None, results: list, out: str, asset_type=None, sheets=None,
+                 append: bool = False, overwrite_hosts=()):
+    """_build_report 와 같다. 양식/자산목록이 DRM(문서보안) 파일이면 Excel 로 일반 사본을 만들어 쓰고,
+    결과도 Excel 로 다시 저장한다(excel_io)."""
+    from .excel_io import plain_inputs, resave
+    with plain_inputs(template, asset_file) as ((tpl, ast), via_excel):
+        r = _build_report(tpl, ast, results, out, asset_type, sheets, append, overwrite_hosts)
+    if via_excel:
+        resave(out)
+        r["opened_with_excel"] = True
+    return r

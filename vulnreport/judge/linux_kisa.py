@@ -46,7 +46,46 @@ def _guarded(R: LinuxResult, code: str, fn):
     return fn(R, code)
 
 
+# Unix 공통 출력(서비스 동작 상태, 계정 목록, 공통 파일 목록/권한)으로 판단하는 항목: AIX/HP-UX/Solaris 에서도 공통 룰을 먼저 쓴다.
+# 비밀번호 정책(U-02), 계정 잠금(U-03), shadow 파일(U-18), 환경파일(U-24), 접근통제(U-28), 시각 동기화(U-65) 등 OS 설정은 OS 전용 룰.
+COMMON_ON_UNIX = {"U-05", "U-06", "U-13", "U-17", "U-32", "U-34", "U-36", "U-38", "U-42", "U-43", "U-44", "U-45", "U-47",
+                  "U-48", "U-50", "U-52", "U-53", "U-56", "U-57", "U-59", "U-62", "U-66", "U-67"}
+
+
+def _judge_legacy(R: LinuxResult) -> dict:
+    """AIX/HP-UX/Solaris: 각 OS 의 설정 파일/명령 출력을 읽는 OS 전용 룰을 쓰고, 룰이 없는 항목은 인터뷰.
+    COMMON_ON_UNIX 항목은 OS 전용 룰이 증거를 읽지 못해 인터뷰가 되면 공통 룰(서비스 상태/계정/파일 목록)로 한 번 더 판단한다."""
+    from .rules_legacy_unix import LEGACY
+    out = {}
+    for c in ALL_CODES:
+        blk = R.ev(c)
+        fn = LEGACY.get(c)
+        v = _legacy_one(R, c, blk, fn)
+        if v.result == INTERVIEW and c in COMMON_ON_UNIX and RULES.get(c) and blk is not None:
+            try:
+                vc = _guarded(R, c, RULES[c])
+            except Exception:
+                vc = None
+            if vc is not None and vc.result != INTERVIEW:
+                v = vc
+        out[c] = v
+    return out
+
+
+def _legacy_one(R, c, blk, fn) -> Verdict:
+    if blk is None:
+        return Verdict(c, INTERVIEW, "결과 파일에서 해당 항목 증거를 찾지 못함", (), False)
+    if fn is None:
+        return Verdict(c, INTERVIEW, f"{R.os_family.upper()} 전용 자동 판정 룰이 없어 증거 원문 기준 수동 확인 필요", (blk.block_id,), False)
+    try:
+        return fn(R, c, blk, R.os_family)
+    except Exception as e:
+        return Verdict(c, INTERVIEW, f"자동 판정 중 오류({type(e).__name__}): 수동 확인 필요", (blk.block_id,), False)
+
+
 def judge(R: LinuxResult) -> dict:
+    if getattr(R, "os_family", None) in ("aix", "hpux", "solaris"):
+        return _judge_legacy(R)
     out = {}
     for c in ALL_CODES:
         fn = RULES.get(c)
@@ -61,6 +100,8 @@ def judge(R: LinuxResult) -> dict:
 def judge_for_report(R: LinuxResult) -> dict:
     """보고서 입력용: 2026 코드 판정 + 구판 양식 대응용 하위/수동 항목('U-02#len', 'MANUAL:...')."""
     out = judge(R)
+    if getattr(R, "os_family", None) in ("aix", "hpux", "solaris"):
+        return out
     for k, fn in RULES.items():
         if k not in out and not k.startswith("W-"):       # W-xx 는 Windows 룰(같은 등록부를 공유)
             try:

@@ -9,7 +9,7 @@ description = "취약점 진단 결과 파일을 읽어 KISA 항목을 판정하
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
-dependencies = ["openpyxl>=3.1", "lxml>=5.0"]
+dependencies = ["openpyxl>=3.1", "lxml>=5.0", "xlwings>=0.30; sys_platform == 'win32'"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",
