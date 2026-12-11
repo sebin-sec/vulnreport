@@ -158,7 +158,8 @@ class SheetOpsMixin:
             attrs, text = m.group(1), m.group(2)
             if f'localSheetId="{src_idx}"' in attrs and 'name="_xlnm.' in attrs:
                 text2 = re.sub(rf"(?<![\w'])(?:'{re.escape(src)}'|{re.escape(src)})!", qname(new_name).replace("\\", "\\\\") + "!", text)
-                added.append(f'<definedName {attrs.replace(f"localSheetId=\"{src_idx}\"", f"localSheetId=\"{new_idx}\"")}>{text2}</definedName>')
+                attrs2 = attrs.replace(f'localSheetId="{src_idx}"', f'localSheetId="{new_idx}"')
+                added.append(f"<definedName {attrs2}>{text2}</definedName>")
         if added and "</definedNames>" in wb:
             wb = wb.replace("</definedNames>", "".join(added) + "</definedNames>", 1)
         self._tset("xl/workbook.xml", wb)
