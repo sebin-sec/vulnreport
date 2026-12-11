@@ -517,5 +517,31 @@ csvp = W("assets.csv", "호스트명,IP\ndemo,192.0.2.1\n")
 check(needs_excel(drm) and not needs_excel(os.path.join(tpl_dir, "tpl_unix.xlsx")) and not needs_excel(csvp) and is_plain_xlsx(os.path.join(tpl_dir, "tpl_unix.xlsx")),
       "DRM 판별: zip 이 아닌 xlsx 만 Excel 로 열 대상, 일반 xlsx/csv 는 그대로 처리")
 
+# 한 구역이 여러 항목의 증거를 함께 담는 형식: 코드만 나열한 줄('##!! XX_U-16 s, XX_U-18 s')
+CODELIST = W("demo-codelist.txt", """CHK-01 START
+==================================================
+ 시스템 주요 파일 권한 설정
+==================================================
+##!! CHK_U-16 s, CHK_U-18 s, CHK_U-19 s
+##!! Status
+-rw-r--r--. 1 root root 1019 Nov 25 16:12 /etc/passwd
+-rw-r--r--. 1 root root 659 Nov 25 16:12 /etc/shadow
+-rw-r--r--. 1 root root 158 Jun 23  2020 /etc/hosts
+CHK-01 END
+
+CHK-02 START
+##!! CHK_U-05 s, CHK_U-10 s
+##!! Status
+root:x:0:0:root:/root:/bin/bash
+demo:x:1000:1000::/home/demo:/bin/bash
+CHK-02 END
+""")
+pf, Rc = parse_any(CODELIST)
+jc = judged(CODELIST)
+check(pf == "linux" and Rc.ev("U-18") is Rc.ev("U-16") and Rc.ev("U-10") is Rc.ev("U-05"),
+      "코드 나열 줄('##!! XX_U-16 s, XX_U-18 s'): 한 구역을 나열된 항목 모두의 증거로 씀")
+check(jc["U-18"].result == "취약" and jc["U-16"].result == "양호" and jc["U-19"].result == "양호",
+      "여러 항목이 함께 쓰는 구역에서 항목별 파일(/etc/shadow 644 취약, passwd/hosts 644 양호)을 판정")
+
 print("\n결과:", "모두 통과" if not FAILS else f"{len(FAILS)}건 실패")
 sys.exit(1 if FAILS else 0)

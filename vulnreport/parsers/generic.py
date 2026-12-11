@@ -23,7 +23,7 @@ _DECOR_START = "#=*■□▣●○◎▶▷◆◇★☆☞[(<"
 _CIRC = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 
 _FAM = r"(WEB|PC|HV|[UWD])"
-_CODE_START = re.compile(r"^[\s#=*■□▣●○◎▶▷◆◇★☆☞\[\(<\-–—]*(?:[A-Za-z]{2,8}_)?" + _FAM + r"[-_]?(\d{1,3})(?:_(\d+))?(?![\w]|-\d)(.*)$")
+_CODE_START = re.compile(r"^[\s#=*!■□▣●○◎▶▷◆◇★☆☞\[\(<\-–—]*(?:[A-Za-z]{2,8}_)?" + _FAM + r"[-_]?(\d{1,3})(?:_(\d+))?(?![\w]|-\d)(.*)$")
 _CODE_END = re.compile(r"^(\S.{2,80}?)\s+\(?" + _FAM + r"[-_]?(\d{1,3})\)?\s*$")
 _OLD_CODE_END = re.compile(r"^(\S.{2,100}?)\s+\(?D-\d-\d{2}\)?\s*$")      # D-1-01 처럼 구판 번호가 끝에 붙은 머리 줄
 _MAX = {"U": 72, "W": 64, "D": 26, "WEB": 26, "PC": 18, "HV": 25}
@@ -36,7 +36,7 @@ _GUIDE_TEXT = re.compile(r"판단\s*기준|가이드라인|(양호|취약)\s*(�
 _STATUS_MARK = re.compile(r"^\s*[■□▣●○◎▶▷◆◇★☆☞\[]?\s*(?:시스템\s*)?현황\s*\]?\s*(\([^)]*\))?\s*[:：]?\s*(.*)$")
 _GUIDE_OPEN = re.compile(r"^\s*-{3,}\s*\[[^\]]*(참고|기준)[^\]]*\]\s*-{3,}\s*$")
 _RESULT_FLAG = re.compile(r"^\s*(?:<[A-Za-z]+>\s*)?(?:Result|결과)\s*[=:]\s*\S|^\s*<[A-Za-z]+>\s*(양호|취약|인터뷰|수동\s*점검|N/?A)\b", re.I)
-_RESULT_LINE = re.compile(r"^[\s#=*■□▣●○◎▶▷◆◇★☆☞\[\(<\-–—]*(?:[A-Za-z]{2,8}_)?(?:WEB|PC|HV|[UWD])[-_]?\d{1,3}[.\]]?\s*결과\s*[:：]")
+_RESULT_LINE = re.compile(r"^[\s#=*!■□▣●○◎▶▷◆◇★☆☞\[\(<\-–—]*(?:[A-Za-z]{2,8}_)?(?:WEB|PC|HV|[UWD])[-_]?\d{1,3}[.\]]?\s*결과\s*[:：]")
 _BLOCK_END = re.compile(r"^\s*[\w\-]+\s+END\s*$")
 _MARKER = re.compile(r"(?i:^\s*(?:[\w\-]+\s+)?(?:START|END)\.?\s*$|^\s*\[(?:START|END)\.?\]\s*$)|^\s*</?[A-Z]+>\s*$")   # 대문자 표식 태그만(설정 파일의 </Directory> 등은 증거)
 _LETTER_TABLE = {"U": kisa_unix.NAMES_2026, "W": kisa_windows.ITEMS, "D": kisa_db.ITEMS, "WEB": kisa_web.ITEMS, "PC": kisa_pc.ITEMS, "HV": kisa_hv.ITEMS}
@@ -467,6 +467,27 @@ def detect_os_family(text: str):
 
 
 # ------------------------------------------------------------------ 공개 API
+# 항목 코드만 나열한 줄('U-16, U-18, U-19' / 'XX_U-05, XX_U-10'): 한 구역이 여러 항목의 증거를 함께 담는다는 표시
+_CODE_LIST = re.compile(r"^[\s#=*!]*(?:[A-Za-z]{2,8}_)?" + _FAM + r"-(\d{1,3})(?:\s+[a-z]{1,2})?(?:\s*[,/]\s*(?:[A-Za-z]{2,8}_)?\1-\d{1,3}(?:\s+[a-z]{1,2})?)+\s*$")
+
+
+def _link_code_lists(lines, table, by_code):
+    """코드 나열 줄의 첫 코드로 시작한 구역을 나머지 코드의 증거로도 쓴다(그 코드에 따로 구역이 없을 때만)."""
+    for l in lines:
+        m = _CODE_LIST.match(l)
+        if not m:
+            continue
+        codes = [f"{m.group(1)}-{int(n):02d}" for n in re.findall(r"-(\d{1,3})\b", l)]
+        first = by_code.get(codes[0])
+        if first is None:
+            continue
+        for c in codes[1:]:
+            if c in table and c not in by_code:
+                by_code[c] = first
+                if c not in first.codes:
+                    first.codes.append(c)
+
+
 def parse_text(text: str, filename: str = "") -> LinuxResult:
     flat = _flatten_markup(text.replace("\r\n", "\n"))
     lines = flat.split("\n")
@@ -492,6 +513,7 @@ def parse_text(text: str, filename: str = "") -> LinuxResult:
             k = len(blk.sections)
             blk.sections.append(Section(_CIRC[k] if k < len(_CIRC) else str(k + 1), title or code, body))
             blk.raw += "\n" + "\n".join(body)
+    _link_code_lists(lines, table, by_code)
     if len(by_code) < 3:
         raise UnsupportedFormat("점검 항목 구역을 3개 이상 찾지 못했습니다(항목 코드 또는 KISA 항목 이름이 있는 구역이 필요합니다).")
     host, ips, os_ver, build, date = _meta(flat)
